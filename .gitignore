@@ -1,0 +1,17 @@
+node_modules/
+build/
+.env*
+*.log
+__pycache__/
+*.exe
+*.local
+ops/lab.py
+ops/start.py
+*.local.cmd
+design/*.png
+*.pem
+*.key
+*.bundle
+*.dpapi
+*.vm*
+coverage/
