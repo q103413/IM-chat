@@ -73,6 +73,10 @@ try {
   await b.getByText("撤回消息", { exact: true }).click();
   await b.getByText("确认撤回", { exact: true }).click();
   await a.locator(".date").filter({ hasText: "撤回了一条消息" }).waitFor();
+  await b.getByTitle("关闭特效").click();
+  await b.getByTitle("开启特效").click();
+  await b.getByTitle("浅色模式").click();
+  assert.equal(await b.locator("html").getAttribute("data-theme"), "");
   await b.getByTitle("深色模式").click();
   assert.equal(await b.locator("html").getAttribute("data-theme"), "dark");
   await b.setViewportSize({ width: 390, height: 844 });

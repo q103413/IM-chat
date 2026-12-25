@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   MessageCircle,
+  Sparkles,
   UsersRound,
   Star,
   FolderClosed,
@@ -46,6 +47,8 @@ import {
 import { api, action, historyOf, useChat } from "./api";
 import "@fontsource-variable/noto-sans-sc";
 import "./style.css";
+import { Landscape, burst } from "./landscape";
+import "./aurora.css";
 
 const pad = (n) => String(n).padStart(2, "0");
 function dateKey(v) {
@@ -346,7 +349,11 @@ function App() {
     [panel, show] = useState(null),
     [mobile, setMobile] = useState(false),
     [detail, details] = useState(innerWidth >= 1280),
-    [dark, setDark] = useState(localStorage.dark === "1");
+    [dark, setDark] = useState(localStorage.lumenTheme !== "day"),
+    [effects, setEffects] = useState(
+      localStorage.lumenMotion !== "off" &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
   useEffect(() => {
     const wide = window.matchMedia("(min-width:1280px)");
     const sync = () => details(wide.matches);
@@ -529,8 +536,10 @@ function App() {
           b = form;
         } else b.body = draft;
         const m = await api("send", b);
-        if (!m.duplicate) chat.receive(m);
-        else chat.latest(current);
+        if (!m.duplicate) {
+          chat.receive(m);
+          if (effects) burst(document.querySelector(".send"), "");
+        } else chat.latest(current);
         stick.current = true;
       }
       if (!pending || edit) setDraft("");
@@ -585,7 +594,7 @@ function App() {
   }
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "";
-    localStorage.dark = dark ? "1" : "0";
+    localStorage.lumenTheme = dark ? "night" : "day";
   }, [dark]);
   useEffect(() => {
     document.title = (unread ? "(" + unread + ") " : "") + "微光 · Lumen IM";
@@ -685,8 +694,12 @@ function App() {
     found([]);
     show("history");
   };
-  const react = (m, v) =>
-    change("react", m, { emoji: v, value: !m.reactions?.[v]?.includes(me.id) });
+  const react = async (m, v, el) => {
+    const value = !m.reactions?.[v]?.includes(me.id);
+    const pos = el.getBoundingClientRect();
+    if ((await change("react", m, { emoji: v, value })) && value && effects)
+      burst(pos, v);
+  };
   const rows =
     mode === "users"
       ? ppl.filter((u) => u.id !== me.id && matches(u.name + " " + u.handle))
@@ -953,7 +966,7 @@ function App() {
                     <button
                       title={ids.map(personName).join("、")}
                       key={v}
-                      onClick={() => react(m, v)}
+                      onClick={(e) => react(m, v, e.currentTarget)}
                       className={ids.includes(me.id) ? "picked" : ""}
                     >
                       {v} {ids.length}
@@ -969,7 +982,10 @@ function App() {
                 >
                   <div className="quick">
                     {emoji.slice(0, 6).map((v) => (
-                      <button key={v} onClick={() => react(m, v)}>
+                      <button
+                        key={v}
+                        onClick={(e) => react(m, v, e.currentTarget)}
+                      >
                         {v}
                       </button>
                     ))}
@@ -1319,6 +1335,7 @@ function App() {
   return (
     <main
       className={mobile ? "mobile-open" : ""}
+      data-motion={effects ? "on" : "off"}
       onClick={(e) => {
         if (!e.target.closest("button,.pop")) pop(null);
       }}
@@ -1395,6 +1412,7 @@ function App() {
         {sideList}
       </aside>
       <article>
+        <Landscape />
         {room ? (
           <>
             <header className="chat-head">
@@ -1421,6 +1439,17 @@ function App() {
                 </small>
               </button>
               <div className="spacer" />
+              <Icon
+                title={effects ? "关闭特效" : "开启特效"}
+                icon={Sparkles}
+                className="magic"
+                active={effects}
+                onClick={(e) => {
+                  if (!effects) burst(e.currentTarget, "");
+                  localStorage.lumenMotion = effects ? "off" : "on";
+                  setEffects(!effects);
+                }}
+              />
               <Icon
                 title="搜索聊天记录"
                 icon={Search}
