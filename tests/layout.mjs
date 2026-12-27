@@ -23,7 +23,11 @@ for (let [width, height, name] of [
     state: "attached",
     timeout: 4000,
   });
-  await page.waitForTimeout(550);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(Array.from(document.images, (img) => img.decode()));
+  });
+  await page.waitForTimeout(1100);
   console.log(
     name,
     await page.evaluate(() => [

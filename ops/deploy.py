@@ -74,6 +74,7 @@ umask 077
 cat > /etc/lumen.env <<'END'
 LISTEN={host(i)}:9081
 NODE=lumen-0{i}
+LUMEN_AI_URL={'http://127.0.0.1:18081/v1' if i==1 else ''}
 DATABASE_URL=postgres://lumen:{dbpw}@{db_ip}:5432/lumen?sslmode=require
 REDIS_ADDR={redis_ip}:6379
 REDIS_PASSWORD={rpw}

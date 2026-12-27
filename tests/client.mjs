@@ -49,6 +49,7 @@ export class Session {
         let e = JSON.parse(raw);
         if (e.type === "ready") {
           s.node = e.node;
+          s.link = e.link;
           resolve(s);
         } else onEvent(e);
       });

@@ -14,6 +14,7 @@ import (
 type client struct {
 	uid     int
 	session string
+	link    string
 	queue   chan []byte
 	done    chan struct{}
 	once    sync.Once
@@ -55,11 +56,23 @@ func subscribe() {
 	}
 }
 func deliver(ev envelope) {
+	target, _ := ev.Event["target"].(string)
+	except, _ := ev.Event["except"].(string)
+	delete(ev.Event, "target")
+	delete(ev.Event, "except")
 	data, _ := json.Marshal(ev.Event)
 	lock.RLock()
 	defer lock.RUnlock()
 	fanout := func(set map[*client]bool) {
 		for p := range set {
+			if ev.Event["type"] == "call" {
+				if target != "" && target != p.link {
+					continue
+				}
+				if except != "" && except == p.link {
+					continue
+				}
+			}
 			if ev.Event["type"] == "logout" {
 				if p.session == ev.Event["session"] {
 					p.stop()
@@ -83,15 +96,22 @@ func deliver(ev envelope) {
 		}
 	}
 }
-func online(uid int) {
-	cache.ZAdd(ctx, "lm:online", redis.Z{Score: float64(time.Now().Unix() + 55), Member: uid})
+func online(p *client) {
+	exp := float64(clusterTime() + 55)
+	pipe := cache.Pipeline()
+	pipe.ZAdd(ctx, "lm:online", redis.Z{Score: exp, Member: p.uid})
+	key := linkKey(p.uid)
+	pipe.ZAdd(ctx, key, redis.Z{Score: exp, Member: p.link})
+	pipe.ZRemRangeByScore(ctx, key, "-inf", fmt.Sprint(clusterTime()))
+	pipe.Expire(ctx, key, time.Minute)
+	_, _ = pipe.Exec(ctx)
 }
 func connect(w http.ResponseWriter, r *http.Request, uid int) {
 	conn, e := upgrader.Upgrade(w, r, nil)
 	if e != nil {
 		return
 	}
-	p := &client{uid: uid, session: sid(r), queue: make(chan []byte, 128), done: make(chan struct{})}
+	p := &client{uid: uid, link: token(), session: sid(r), queue: make(chan []byte, 128), done: make(chan struct{})}
 	lock.Lock()
 	if clients[uid] == nil {
 		clients[uid] = map[*client]bool{}
@@ -109,8 +129,9 @@ func connect(w http.ResponseWriter, r *http.Request, uid int) {
 		lock.Unlock()
 		p.stop()
 		conn.Close()
+		cache.ZRem(ctx, linkKey(uid), p.link)
 	}()
-	online(uid)
+	online(p)
 	conn.SetReadLimit(1024)
 	conn.SetReadDeadline(time.Now().Add(time.Minute))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(time.Minute)) })
@@ -140,7 +161,7 @@ func connect(w http.ResponseWriter, r *http.Request, uid int) {
 	}()
 	ticker := time.NewTicker(22 * time.Second)
 	defer ticker.Stop()
-	if conn.WriteJSON(M{"type": "ready", "node": instance, "uid": uid}) != nil {
+	if conn.WriteJSON(M{"type": "ready", "node": instance, "uid": uid, "link": p.link}) != nil {
 		return
 	}
 	for {
@@ -152,11 +173,12 @@ func connect(w http.ResponseWriter, r *http.Request, uid int) {
 			if conn.WriteMessage(websocket.TextMessage, data) != nil {
 				return
 			}
+			pushes.Add(1)
 		case <-ticker.C:
 			if id, e := cache.Get(ctx, p.session).Int(); e != nil || id != uid {
 				return
 			}
-			online(uid)
+			online(p)
 			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
 				return
 			}

@@ -35,8 +35,8 @@ func history(w http.ResponseWriter, r *http.Request, uid int) {
 }
 
 type outgoing struct {
-	Room, Reply  int
-	Body, Client string
+	Room, Reply          int
+	Body, Client, Effect string
 }
 
 func send(w http.ResponseWriter, r *http.Request, uid int) {
@@ -60,7 +60,7 @@ func send(w http.ResponseWriter, r *http.Request, uid int) {
 			return
 		}
 		defer f.Close()
-		a = outgoing{num(r.FormValue("room")), num(r.FormValue("reply")), h.Filename, r.FormValue("client")}
+		a = outgoing{Room: num(r.FormValue("room")), Reply: num(r.FormValue("reply")), Body: h.Filename, Client: r.FormValue("client")}
 		if !valid(a.Body, 240) {
 			fail(w, 400, "文件名过长")
 			return
@@ -77,6 +77,19 @@ func send(w http.ResponseWriter, r *http.Request, uid int) {
 		return
 	}
 	a.Body = strings.TrimSpace(a.Body)
+	if a.Effect != "" {
+		label, ok := map[string]string{"fireworks": "绽放烟花", "hearts": "心动时刻", "stars": "许愿流星"}[a.Effect]
+		if !ok || kind != "text" {
+			fail(w, 400, "未知特效")
+			return
+		}
+		if limited(fmt.Sprint("effect:", uid), 6, 10*time.Second) {
+			fail(w, 429, "特效发送过快，请稍后再试")
+			return
+		}
+		a.Body = label
+		kind = "effect"
+	}
 	if !valid(a.Body, 4000) || !valid(a.Client, 80) {
 		fail(w, 400, "消息不能为空或超过 4000 字")
 		return
@@ -119,6 +132,10 @@ func send(w http.ResponseWriter, r *http.Request, uid int) {
 	}
 	must(tx.Commit(c))
 	msg := M{"id": id, "sender": uid, "room": a.Room, "kind": kind, "body": a.Body, "at": at, "client": a.Client, "bytes": len(data), "reply": reply}
+	writes.Add(1)
+	if kind == "effect" {
+		effectCount.Add(1)
+	}
 	publish(ids, M{"type": "new", "message": msg, "room": a.Room})
 	respond(w, msg)
 }

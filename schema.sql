@@ -34,3 +34,20 @@ CREATE TABLE IF NOT EXISTS reactions(
  emoji text NOT NULL, PRIMARY KEY (uid,msg,emoji)
 );
 CREATE INDEX IF NOT EXISTS reactions_for_message ON reactions(msg);
+CREATE INDEX IF NOT EXISTS message_time ON messages(at);
+CREATE TABLE IF NOT EXISTS assistant_turns (
+ id bigserial PRIMARY KEY, uid int NOT NULL REFERENCES people ON DELETE CASCADE,
+ scope text NOT NULL, prompt text NOT NULL, answer text NOT NULL, at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS assistant_history ON assistant_turns(uid,scope,id DESC);
+CREATE TABLE IF NOT EXISTS video_calls (
+ id bigserial PRIMARY KEY, room int NOT NULL REFERENCES rooms ON DELETE CASCADE,
+ caller int NOT NULL REFERENCES people ON DELETE CASCADE, callee int NOT NULL REFERENCES people ON DELETE CASCADE,
+ outgoing text NOT NULL, incoming text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'ringing',
+ started timestamptz NOT NULL DEFAULT now(), connected timestamptz, ended timestamptz,
+ caller_until timestamptz NOT NULL DEFAULT now()+interval '40 seconds',
+ callee_until timestamptz NOT NULL DEFAULT now()+interval '40 seconds',
+ CHECK(caller<>callee)
+);
+CREATE INDEX IF NOT EXISTS open_calls ON video_calls(caller,callee) WHERE ended IS NULL;
+CREATE INDEX IF NOT EXISTS call_history ON video_calls(room,id DESC);

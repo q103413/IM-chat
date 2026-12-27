@@ -72,11 +72,14 @@ func main() {
 	must(e)
 	cache = redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR"), Password: os.Getenv("REDIS_PASSWORD"), PoolSize: 48})
 	must(cache.Ping(ctx).Err())
+	_ = syncClock(ctx)
 	initDB()
 	go subscribe()
+	go collectMetrics()
+	go expireCalls()
 	go func() {
 		for range time.Tick(time.Minute) {
-			cache.ZRemRangeByScore(ctx, "lm:online", "-inf", strconv.FormatInt(time.Now().Unix()-1, 10))
+			cache.ZRemRangeByScore(ctx, "lm:online", "-inf", strconv.FormatInt(clusterTime()-1, 10))
 		}
 	}()
 	mux := http.NewServeMux()
@@ -98,7 +101,12 @@ func main() {
 	mux.HandleFunc("POST /api/action", guard(action))
 	mux.HandleFunc("GET /api/file/{id}", guard(download))
 	mux.HandleFunc("GET /ws", guard(connect))
-	srv := http.Server{Addr: os.Getenv("LISTEN"), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 32768,
+	mux.HandleFunc("POST /api/call", guard(signalCall))
+	mux.HandleFunc("GET /api/calls", guard(callHistory))
+	mux.HandleFunc("GET /api/metrics", guard(metrics))
+	mux.HandleFunc("GET /api/assistant", guard(assistant))
+	mux.HandleFunc("POST /api/assistant", guard(assistant))
+	srv := http.Server{Addr: os.Getenv("LISTEN"), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 125 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 32768,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
@@ -295,7 +303,7 @@ func state(w http.ResponseWriter, r *http.Request, uid int) {
  FROM members x JOIN rooms r ON r.id=x.room
  LEFT JOIN LATERAL (SELECT * FROM messages WHERE room=r.id ORDER BY id DESC LIMIT 1) m ON true
  WHERE x.uid=$1 ORDER BY x.pinned DESC,coalesce(m.at,r.created) DESC`, uid)
-	online, e := cache.ZRangeByScore(c, "lm:online", &redis.ZRangeBy{Min: fmt.Sprint(time.Now().Unix()), Max: "+inf"}).Result()
+	online, e := cache.ZRangeByScore(c, "lm:online", &redis.ZRangeBy{Min: fmt.Sprint(clusterTime()), Max: "+inf"}).Result()
 	must(e)
 	respond(w, M{"me": uid, "users": users, "rooms": rooms, "online": online})
 }

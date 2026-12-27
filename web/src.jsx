@@ -3,6 +3,10 @@ import { createRoot } from "react-dom/client";
 import {
   MessageCircle,
   Sparkles,
+  Video,
+  Orbit,
+  Activity,
+  PartyPopper,
   UsersRound,
   Star,
   FolderClosed,
@@ -49,6 +53,11 @@ import "@fontsource-variable/noto-sans-sc";
 import "./style.css";
 import { Landscape, burst } from "./landscape";
 import "./aurora.css";
+import Assistant from "./Assistant";
+import Monitor from "./Monitor";
+import VideoCalls from "./VideoCalls";
+import { EffectLayer, EffectCard, presets } from "./Effects";
+import "./features.css";
 
 const pad = (n) => String(n).padStart(2, "0");
 function dateKey(v) {
@@ -347,6 +356,7 @@ function App() {
     [filter, setFilter] = useState("全部"),
     [q, search] = useState(""),
     [panel, show] = useState(null),
+    [dial, setDial] = useState(false),
     [mobile, setMobile] = useState(false),
     [detail, details] = useState(innerWidth >= 1280),
     [dark, setDark] = useState(localStorage.lumenTheme !== "day"),
@@ -515,6 +525,27 @@ function App() {
     jump(false);
     stick.current = true;
   }
+  async function sendEffect(effect) {
+    pop(null);
+    if (busy) return;
+    setBusy(true);
+    try {
+      const client = Array.from(
+        crypto.getRandomValues(new Uint32Array(4)),
+      ).join("-");
+      const m = await api("send", { room: current, client, effect });
+      if (!m.duplicate) {
+        chat.receive(m);
+        window.dispatchEvent(new CustomEvent("lumen:effect", { detail: m }));
+      }
+      stick.current = true;
+      requestAnimationFrame(toEnd);
+    } catch (e) {
+      tip(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function send() {
     if (busy || (!draft.trim() && !pending)) return;
     setBusy(true);
@@ -602,6 +633,8 @@ function App() {
   useEffect(() => {
     const listener = (e) => {
       if (e.key === "Escape") {
+        if (document.querySelector(".call-stage")) return;
+        setDial(false);
         close();
         if (!panel && innerWidth < 1280) details(false);
       }
@@ -924,7 +957,9 @@ function App() {
                       {preview(m.reply.kind, m.reply.body)}
                     </div>
                   )}
-                  {m.kind === "image" ? (
+                  {m.kind === "effect" ? (
+                    <EffectCard message={m} />
+                  ) : m.kind === "image" ? (
                     <button
                       className="chat-photo"
                       onClick={() => show({ image: m })}
@@ -1058,6 +1093,18 @@ function App() {
           {key === "chats" && unread > 0 && <i className="reddot" />}
         </Icon>
       ))}
+      <Icon
+        icon={Orbit}
+        title="微光 AI"
+        size={23}
+        onClick={() => show("assistant")}
+      />
+      <Icon
+        icon={Activity}
+        title="实时监控"
+        size={23}
+        onClick={() => show("monitor")}
+      />
       <div className="spacer" />
       <Icon
         icon={dark ? Sun : Moon}
@@ -1258,9 +1305,42 @@ function App() {
               e.target.value = "";
             }}
           />
+          <Icon
+            icon={PartyPopper}
+            title="发送特效"
+            active={popup === "effects"}
+            disabled={busy || !!context?.edit}
+            onClick={() => pop(popup === "effects" ? null : "effects")}
+          />
+          <button
+            className="ask-ai"
+            aria-label="AI 助手"
+            title="AI 助手"
+            onClick={() => {
+              pop(null);
+              show("assistant");
+            }}
+          >
+            <Orbit size={17} />
+            AI
+          </button>
           <span className="spacer" />
           <Icon icon={History} title="聊天记录" onClick={modalSearch} />
         </div>
+        {popup === "effects" && (
+          <div className="pop effects-menu">
+            {presets.map(([key, label, Symbol]) => (
+              <button
+                key={key}
+                className={"fx-" + key}
+                onClick={() => sendEffect(key)}
+              >
+                <Symbol size={26} />
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <textarea
           disabled={busy || !!pending}
           aria-label="输入消息"
@@ -1439,6 +1519,15 @@ function App() {
                 </small>
               </button>
               <div className="spacer" />
+              <Icon
+                icon={Video}
+                size={22}
+                title="视频通话"
+                onClick={() => {
+                  pop(null);
+                  setDial(true);
+                }}
+              />
               <Icon
                 title={effects ? "关闭特效" : "开启特效"}
                 icon={Sparkles}
@@ -1791,6 +1880,36 @@ function App() {
           </div>
         </Modal>
       )}
+      {panel === "assistant" && (
+        <Assistant
+          room={room}
+          draft={draft}
+          onClose={close}
+          onInsert={(answer) => {
+            const next = draft ? draft + "\n" + answer : answer;
+            if (next.length > 4000) {
+              tip("草稿过长，请先精简");
+              return;
+            }
+            setDraft(next);
+            close();
+            setMobile(true);
+            requestAnimationFrame(() => input.current?.focus());
+          }}
+        />
+      )}
+      {panel === "monitor" && <Monitor onClose={close} />}
+      <EffectLayer room={current} enabled={effects} />
+      <VideoCalls
+        open={dial}
+        onClose={() => setDial(false)}
+        room={room}
+        me={me}
+        users={users}
+        link={chat.link}
+        Face={Face}
+        tip={tip}
+      />
       {toast && (
         <div className="toast" role="status">
           {toast}

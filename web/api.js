@@ -147,7 +147,11 @@ export function useChat(alert) {
       );
       socket.current = s;
       s.onclose = () => {
+        s.link = null;
         if (live) {
+          window.dispatchEvent(
+            new CustomEvent("lumen:call", { detail: { op: "disconnected" } }),
+          );
           setStatus("重新连接中");
           retry = setTimeout(
             open,
@@ -158,9 +162,14 @@ export function useChat(alert) {
       s.onmessage = (e) => {
         let ev = JSON.parse(e.data);
         if (ev.type === "ready") {
+          s.link = ev.link;
           attempt = 0;
           setStatus("在线");
           sync();
+          return;
+        }
+        if (ev.type === "call") {
+          window.dispatchEvent(new CustomEvent("lumen:call", { detail: ev }));
           return;
         }
         if (ev.type === "resync") {
@@ -177,6 +186,11 @@ export function useChat(alert) {
         }
         if (ev.type === "new") {
           receive(ev.message);
+          if (ev.room === cur.current && ev.message.kind === "effect") {
+            window.dispatchEvent(
+              new CustomEvent("lumen:effect", { detail: ev.message }),
+            );
+          }
           if (ev.room === cur.current) setTyping(0);
           setData((prev) => ({
             ...prev,
@@ -264,6 +278,7 @@ export function useChat(alert) {
     refresh,
     typing,
     status,
+    link: () => socket.current?.link,
     signal: () => {
       if (socket.current?.readyState === 1)
         socket.current.send(JSON.stringify({ type: "typing", room: current }));

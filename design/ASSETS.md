@@ -1,6 +1,13 @@
 # 微光示例素材
 
-使用内置 ImageGen 生成两张虚构的示例图片。运行时使用随项目提供的 WebP，头像使用 CSS 网格定位。原始图片保存在本地工作目录的 design 文件夹。
+两张示例图片由 ImageGen 生成。运行时使用随项目提供的 WebP，头像使用 CSS 网格定位。原始图片保存在本地工作目录的 design 文件夹。下方保留原始生成提示，便于复现。
+
+## 界面与动画
+
+- [山湖背景](../web/landscape.jsx) 使用 SVG 和 CSS 绘制昼夜山景、极光与流星。[聊天特效](../web/Effects.jsx) 使用 Canvas 2D 逐帧绘制烟花、爱心和流星。发送时只提交特效名称，接收端本地渲染。
+- [视频通话](../web/VideoCalls.jsx) 使用浏览器音视频轨道，来电页面沿用联系人头像。[AI 助手](../web/Assistant.jsx) 的轨道图标、通话按钮和大屏图标来自 Lucide。[监控曲线](../web/Monitor.jsx) 根据采样值动态生成 SVG。
+- [桌面](../docs/desktop.png)、[手机](../docs/mobile.png)、[特效](../docs/effects.png)和[来电](../docs/video.png)均为 Chrome 实际界面，使用隔离环境的示例会话与测试账号。[助手](../docs/assistant.png)展示本地模型针对示例问题的回复。[大屏](../docs/monitor.png)截取自 5,000 条连接压测期间。
+- 在全新体验库执行 `node tests/layout.mjs`，可在 `build/` 复核桌面、笔记本和移动端断点。发布前请确认截图中没有真实用户的私聊、账号或访问凭据。
 
 ## web/public/lake.webp
 
