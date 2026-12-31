@@ -1,4 +1,10 @@
-import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
+import React, {
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   MessageCircle,
@@ -48,7 +54,8 @@ import {
   MessageCircleMore,
   FileImage,
 } from "lucide-react";
-import { api, action, historyOf, useChat } from "./api";
+import { api, action, useChat } from "./api";
+import useResults from "./useResults";
 import "@fontsource-variable/noto-sans-sc";
 import "./style.css";
 import { Landscape, burst } from "./landscape";
@@ -229,6 +236,22 @@ function Empty({ children }) {
     </div>
   );
 }
+function ResultsFooter({ results, children }) {
+  const { busy, error, more, rows, load } = results;
+  if (busy)
+    return (
+      <p className="page-status" role="status">
+        正在加载…
+      </p>
+    );
+  if (error || more)
+    return (
+      <button className="page-more" onClick={load}>
+        {error ? error + "，点击重试" : "加载更多"}
+      </button>
+    );
+  return !rows.length && children ? <Empty>{children}</Empty> : null;
+}
 function Avatars({ value, onChange }) {
   return (
     <div className="avpick">
@@ -350,8 +373,6 @@ function App() {
     clearTimeout(to.current);
     to.current = setTimeout(() => notify(""), 2600);
   }
-  const chat = useChat(tip);
-  const { data, current, choose, list, more, older, status } = chat;
   const [mode, setMode] = useState("chats"),
     [filter, setFilter] = useState("全部"),
     [q, search] = useState(""),
@@ -375,11 +396,20 @@ function App() {
     [searchPeople, look] = useState(""),
     [profile, updateProfile] = useState({}),
     [notice, setNotice] = useState("");
-  const [find, query] = useState(""),
-    [hits, found] = useState([]),
-    [items, fill] = useState([]),
-    [resources, attach] = useState([]),
-    [loading, setLoading] = useState(false);
+  const [find, query] = useState("");
+  const searching = mode === "chats" && !!q.trim();
+  const inSidebar = searching || mode === "stars" || mode === "files";
+  const chat = useChat(tip, inSidebar);
+  const { data, current, choose, list, more, older, status, anchor, paging } =
+    chat;
+  const sidebar = useResults(!!data && inSidebar, mode, 0, q);
+  const history = useResults(panel === "history", "", current, find);
+  const files = useResults(
+    !!current && (detail || panel === "shared"),
+    "files",
+    current,
+  );
+  const resources = files.rows;
   const [draft, write] = useState(""),
     [context, quote] = useState(null),
     [popup, pop] = useState(null),
@@ -392,23 +422,30 @@ function App() {
     fileInput = useRef(),
     stick = useRef(true),
     scroll = useRef(),
+    locate = useRef(0),
     lastSignal = useRef(0),
     draftId = useRef(null);
-  const ppl =
-    data?.users?.map((u) => ({
+  const [ppl, users] = useMemo(() => {
+    const online = new Set(data?.online);
+    const people = (data?.users || []).map((u) => ({
       ...u,
-      online: data.online?.includes(String(u.id)),
-    })) || [];
-  const users = Object.fromEntries(ppl.map((u) => [u.id, u])),
-    me = users[data?.me];
-  const rooms = (data?.rooms || []).map((r) => {
-    const members = Object.keys(r.members)
-      .map((id) => users[id])
-      .filter(Boolean);
-    const peer =
-      r.kind === "direct" ? members.find((u) => u.id !== me.id) : null;
-    return { ...r, people: members, peer, name: peer?.name || r.title };
-  });
+      online: online.has(String(u.id)),
+    }));
+    return [people, Object.fromEntries(people.map((u) => [u.id, u]))];
+  }, [data?.users, data?.online]);
+  const me = users[data?.me];
+  const rooms = useMemo(
+    () =>
+      (data?.rooms || []).map((r) => {
+        const members = Object.keys(r.members)
+          .map((id) => users[id])
+          .filter(Boolean);
+        const peer =
+          r.kind === "direct" ? members.find((u) => u.id !== me.id) : null;
+        return { ...r, people: members, peer, name: peer?.name || r.title };
+      }),
+    [data?.rooms, users, me],
+  );
   const room = rooms.find((r) => r.id === current),
     unread = rooms.reduce((s, r) => s + (r.muted ? 0 : r.unread), 0);
   const matches = (text, v = q) =>
@@ -419,19 +456,23 @@ function App() {
         (filter === "未读" ? r.unread : r.kind === "group")) &&
       matches(r.name),
   );
-  function go(id) {
+  function go(id, target = 0) {
     if (busy) return;
     if (id !== current) {
       quote(null);
       select(null);
+    }
+    if (id !== current || anchor || target) {
       pop(null);
-      stick.current = true;
+      locate.current = target;
+      scroll.current = null;
+      stick.current = !target;
       jump(false);
-      choose(id);
+      choose(id, target);
     }
     setMode("chats");
     setMobile(true);
-    if (id === current && list.length)
+    if (id === current && !target && !anchor && list.length)
       action("seen", { room: id, id: list.at(-1).id }).catch(() => {});
     if (innerWidth < 1280) details(false);
     show(null);
@@ -453,9 +494,11 @@ function App() {
     );
     if (ok) {
       pop(null);
-      if (["pin", "mute", "notice", "profile", "edit", "remove"].includes(op))
+      if (["pin", "mute", "notice", "profile"].includes(op))
         chat.refresh().catch(() => {});
-      if (["edit", "remove", "star", "react"].includes(op)) chat.latest(target);
+      if (op === "edit" || op === "remove") chat.refreshSoon();
+      if (["edit", "remove", "star", "react"].includes(op))
+        chat.updated(target, m.id);
       if (op === "star") tip(params.value ? "已加入收藏" : "已取消收藏");
     }
     return ok;
@@ -538,6 +581,7 @@ function App() {
         chat.receive(m);
         window.dispatchEvent(new CustomEvent("lumen:effect", { detail: m }));
       }
+      if (anchor) choose(current);
       stick.current = true;
       requestAnimationFrame(toEnd);
     } catch (e) {
@@ -571,6 +615,7 @@ function App() {
           chat.receive(m);
           if (effects) burst(document.querySelector(".send"), "");
         } else chat.latest(current);
+        if (anchor) choose(current);
         stick.current = true;
       }
       if (!pending || edit) setDraft("");
@@ -578,7 +623,7 @@ function App() {
       select(null);
       quote(null);
       requestAnimationFrame(() => {
-        toEnd();
+        if (!edit) toEnd();
         input.current?.focus();
       });
     } catch (e) {
@@ -655,61 +700,45 @@ function App() {
     draftId.current = null;
   }, [current, me?.id]);
   useEffect(() => {
-    if (!current || !detail) return;
-    let ok = true;
-    historyOf({ mode: "files", room: current })
-      .then((a) => ok && attach(a))
-      .catch(() => {});
-    return () => {
-      ok = false;
+    const update = ({ detail: m }) => {
+      show((p) => {
+        if (p?.preview?.id === m.id) return { preview: m };
+        if (p?.image?.id === m.id && m.kind === "removed") return null;
+        return p;
+      });
+      quote((c) => {
+        if (c?.id !== m.id) return c;
+        if (m.kind === "removed") return null;
+        return { ...m, edit: c.edit };
+      });
     };
-  }, [
-    current,
-    detail,
-    room?.last,
-    list.filter((m) => m.kind === "removed").length,
-  ]);
-  useEffect(() => {
-    if (!me) return;
-    const s = panel === "history",
-      v = s ? find : q;
-    if (!s && mode === "users") return;
-    if (!s && mode === "chats" && !v.trim()) {
-      fill([]);
-      return;
-    }
-    let ok = true;
-    setLoading(true);
-    let t = setTimeout(
-      () =>
-        historyOf({ room: s ? current : 0, mode: s ? "" : mode, q: v })
-          .then((a) => {
-            if (ok) (s ? found : fill)(a);
-          })
-          .catch((e) => tip(e.message))
-          .finally(() => ok && setLoading(false)),
-      170,
-    );
-    return () => {
-      ok = false;
-      clearTimeout(t);
-    };
-  }, [mode, q, find, current, panel, me?.id, list, room?.last]);
+    window.addEventListener("lumen:message", update);
+    return () => window.removeEventListener("lumen:message", update);
+  }, []);
   useLayoutEffect(() => {
     const el = feed.current;
     if (!el) return;
+    if (anchor && locate.current === anchor) {
+      const target = document.getElementById("m" + anchor);
+      if (target) {
+        target.scrollIntoView({ block: "center" });
+        locate.current = 0;
+      }
+      return;
+    }
     if (scroll.current) {
       el.scrollTop = el.scrollHeight - scroll.current;
       scroll.current = null;
       return;
     }
+    if (anchor) return;
     if (stick.current) {
       toEnd();
       requestAnimationFrame(() => {
         if (stick.current) toEnd();
       });
     } else jump(true);
-  }, [list.at(-1)?.id, list[0]?.id, current, mobile]);
+  }, [list.at(-1)?.id, list[0]?.id, current, mobile, anchor]);
   if (data === null)
     return (
       <div className="login">
@@ -724,7 +753,6 @@ function App() {
   const personName = (id) => users[id]?.name || "成员";
   const modalSearch = () => {
     query("");
-    found([]);
     show("history");
   };
   const react = async (m, v, el) => {
@@ -784,11 +812,7 @@ function App() {
         {mode === "stars" && !panel ? (
           <Icon
             icon={Star}
-            onClick={() =>
-              change("star", m, { value: false }).then(() =>
-                fill(items.filter((x) => x.id !== m.id)),
-              )
-            }
+            onClick={() => change("star", m, { value: false })}
             title="取消收藏"
             className="gold"
             size={16}
@@ -833,7 +857,7 @@ function App() {
             </span>
           </button>
         ))}
-      {mode === "chats" && !filtered.length && !q && (
+      {mode === "chats" && !filtered.length && !searching && (
         <Empty>
           {filter === "未读" ? "消息都读完啦" : "暂无会话，点击 + 发起聊天"}
         </Empty>
@@ -849,18 +873,14 @@ function App() {
             <MessageCircle size={17} />
           </button>
         ))}
-      {mode === "chats" && q && <h4>消息记录</h4>}
-      {mode !== "users" && (mode !== "chats" || q) && items.map(result)}
-      {!loading &&
-        mode !== "chats" &&
-        !(mode === "users" ? rows : items).length && (
-          <Empty>这里还没有{modeTitles[mode]}</Empty>
-        )}
-      {mode === "chats" &&
-        q &&
-        !items.length &&
-        !loading &&
-        !filtered.length && <Empty>没有匹配的结果</Empty>}
+      {mode === "users" && !rows.length && <Empty>没有匹配的联系人</Empty>}
+      {searching && <h4>消息记录</h4>}
+      {inSidebar && sidebar.rows.map(result)}
+      {inSidebar && (
+        <ResultsFooter results={sidebar}>
+          {q.trim() ? "没有匹配的消息" : "这里还没有" + modeTitles[mode]}
+        </ResultsFooter>
+      )}
     </div>
   );
   function renderMessage(m, i) {
@@ -905,7 +925,10 @@ function App() {
           </div>
         )}
         {del ? (
-          <div className="date">
+          <div
+            id={"m" + m.id}
+            className={"date" + (anchor === m.id ? " located" : "")}
+          >
             {own ? "你" : personName(m.sender)}撤回了一条消息
           </div>
         ) : (
@@ -915,6 +938,7 @@ function App() {
               "message " +
               (own ? "own " : "") +
               (same ? "same " : "") +
+              (anchor === m.id ? "located " : "") +
               (msgMenu ? "open" : "")
             }
           >
@@ -952,10 +976,14 @@ function App() {
                   }}
                 >
                   {m.reply && (
-                    <div className="quote">
+                    <button
+                      className="quote"
+                      title="定位引用消息"
+                      onClick={() => go(m.room, m.reply.id)}
+                    >
                       {personName(m.reply.sender)} ·{" "}
                       {preview(m.reply.kind, m.reply.body)}
-                    </div>
+                    </button>
                   )}
                   {m.kind === "effect" ? (
                     <EffectCard message={m} />
@@ -1184,7 +1212,10 @@ function App() {
           <div className="row">
             <h4>
               共享文件{" "}
-              <small>{resources.length >= 60 ? "60+" : resources.length}</small>
+              <small>
+                {resources.length}
+                {files.more ? "+" : ""}
+              </small>
             </h4>
             <Icon
               size={17}
@@ -1195,6 +1226,8 @@ function App() {
           </div>
           {resources.length ? (
             resources.slice(0, 3).map(attachment)
+          ) : files.error || files.busy ? (
+            <ResultsFooter results={files} />
           ) : (
             <p>暂无文件</p>
           )}
@@ -1221,13 +1254,20 @@ function App() {
   );
   const composer = room && (
     <div className="compose-wrap">
-      {bottom && (
-        <Icon
-          icon={ArrowDown}
-          title="最新消息"
-          className="down"
-          onClick={toEnd}
-        />
+      {anchor ? (
+        <button className="down return-live" onClick={() => go(current)}>
+          <ArrowDown size={16} />
+          回到最新消息
+        </button>
+      ) : (
+        bottom && (
+          <Icon
+            icon={ArrowDown}
+            title="最新消息"
+            className="down"
+            onClick={toEnd}
+          />
+        )
       )}
       <div
         className="composer"
@@ -1596,25 +1636,45 @@ function App() {
               onScroll={(e) => {
                 let el = e.currentTarget;
                 if (popup?.position) pop(null);
-                if (el.scrollHeight - el.scrollTop - el.clientHeight < 12)
-                  stick.current = true;
+                if (anchor) return;
+                stick.current =
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 12;
                 jump(!stick.current);
               }}
             >
               {more && (
                 <button
                   className="earlier"
-                  onClick={() => {
-                    let el = feed.current;
-                    scroll.current = el.scrollHeight - el.scrollTop;
-                    run(older);
-                  }}
+                  disabled={paging}
+                  onClick={() =>
+                    older(() => {
+                      const el = feed.current;
+                      if (el) scroll.current = el.scrollHeight - el.scrollTop;
+                    })
+                  }
                 >
                   加载更早的消息
                 </button>
               )}
               {list.map(renderMessage)}
-              {!list.length && <Empty>发送第一条消息吧</Empty>}
+              {anchor && list.length > 0 && list.at(-1).id < room.last && (
+                <button
+                  className="earlier"
+                  disabled={paging}
+                  onClick={chat.newer}
+                >
+                  加载更新的消息
+                </button>
+              )}
+              {chat.historyError ? (
+                <button className="earlier" onClick={chat.retryHistory}>
+                  {chat.historyError}，点击重试
+                </button>
+              ) : (
+                !list.length && (
+                  <Empty>{paging ? "正在加载…" : "发送第一条消息吧"}</Empty>
+                )
+              )}
             </div>
             {composer}
           </>
@@ -1794,8 +1854,8 @@ function App() {
             placeholder={"搜索「" + room.name + "」的消息"}
           />
           <div className="results">
-            {hits.map(result)}
-            {!loading && !hits.length && <Empty>没有匹配的聊天记录</Empty>}
+            {history.rows.map(result)}
+            <ResultsFooter results={history}>没有匹配的聊天记录</ResultsFooter>
           </div>
         </Modal>
       )}
@@ -1803,7 +1863,7 @@ function App() {
         <Modal title="共享文件" close={close}>
           <div className="results">
             {resources.map(attachment)}
-            {!resources.length && <Empty>暂无文件</Empty>}
+            <ResultsFooter results={files}>暂无文件</ResultsFooter>
           </div>
         </Modal>
       )}
@@ -1825,8 +1885,11 @@ function App() {
               preview(panel.preview.kind, panel.preview.body)
             )}
           </div>
-          <button className="primary" onClick={() => go(panel.preview.room)}>
-            进入会话
+          <button
+            className="primary"
+            onClick={() => go(panel.preview.room, panel.preview.id)}
+          >
+            定位到原消息
           </button>
         </Modal>
       )}

@@ -5,33 +5,100 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
-func history(w http.ResponseWriter, r *http.Request, uid int) {
-	q := r.URL.Query()
-	room := num(q.Get("room"))
-	before := num(q.Get("before"))
-	if room == 0 && q.Get("mode") == "" && q.Get("q") == "" {
-		fail(w, 400, "请选择会话")
-		return
+// Build only the requested filters so room and attachment pages can use
+// their (room, id) indexes even after PostgreSQL switches to a generic plan.
+func historyQuery(q url.Values, uid int) (string, []any, error) {
+	args := []any{uid}
+	where := ""
+	bind := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
 	}
-	respond(w, query(r.Context(), `SELECT m.id,m.room,m.sender,m.body,m.at,m.kind,m.bytes,m.edited,m.client,
+	for _, key := range []string{"room", "before", "after", "id", "mode", "q"} {
+		if len(q[key]) > 1 {
+			return "", nil, errors.New("请勿重复指定查询参数")
+		}
+	}
+	hasRoom := q.Has("room") && q.Get("room") != "0"
+	if hasRoom {
+		room, err := strconv.ParseInt(q.Get("room"), 10, 32)
+		if err != nil || room <= 0 {
+			return "", nil, errors.New("无效的会话")
+		}
+		where += " AND m.room=" + bind(int(room))
+	}
+	mode := q.Get("mode")
+	switch mode {
+	case "", "chats":
+		if !hasRoom && strings.TrimSpace(q.Get("q")) == "" {
+			return "", nil, errors.New("请选择会话或输入搜索内容")
+		}
+	case "stars":
+		where += " AND EXISTS(SELECT FROM stars WHERE uid=$1 AND msg=m.id)"
+	case "files":
+		where += " AND m.kind IN ('image','file')"
+	default:
+		return "", nil, errors.New("无效的消息筛选方式")
+	}
+	if term := q.Get("q"); term != "" {
+		if strings.ContainsRune(term, 0) {
+			return "", nil, errors.New("无效的搜索内容")
+		}
+		where += " AND strpos(lower(m.body),lower(" + bind(term) + "))>0"
+	}
+	order := "DESC"
+	hasCursor := false
+	for _, key := range []string{"before", "after", "id"} {
+		if !q.Has(key) {
+			continue
+		}
+		n, err := strconv.ParseInt(q.Get(key), 10, 64)
+		if err != nil || n < 1 || hasCursor {
+			return "", nil, errors.New("无效的消息位置")
+		}
+		hasCursor = true
+		switch key {
+		case "before":
+			where += " AND m.id<" + bind(n)
+		case "after":
+			where += " AND m.id>" + bind(n)
+			order = "ASC"
+		case "id":
+			if !hasRoom {
+				return "", nil, errors.New("请选择会话")
+			}
+			where += " AND m.id=" + bind(n)
+		}
+	}
+	sql := `SELECT m.id,m.room,m.sender,m.body,m.at,m.kind,m.bytes,m.edited,m.client,
  CASE WHEN p.id IS NULL THEN NULL ELSE json_build_object('id',p.id,'sender',p.sender,'body',left(p.body,100),'kind',p.kind) END AS reply,
  EXISTS(SELECT FROM stars WHERE uid=$1 AND msg=m.id) AS starred,
  (SELECT json_object_agg(emoji,ids) FROM (SELECT emoji,array_agg(uid) ids FROM reactions WHERE msg=m.id GROUP BY emoji) a) AS reactions
- FROM messages m JOIN members a ON m.room=a.room AND a.uid=$1
- LEFT JOIN messages p ON p.id=m.reply
- WHERE ($2::int=0 OR m.room=$2) AND ($3::bigint=0 OR m.id<$3)
- AND ($4::text='' OR strpos(lower(m.body),lower($4))>0)
- AND ($5::text<>'stars' OR EXISTS(SELECT FROM stars WHERE uid=$1 AND msg=m.id))
- AND ($5<>'files' OR m.kind IN ('image','file'))
- ORDER BY m.id DESC LIMIT 60`, uid, room, before, q.Get("q"), q.Get("mode")))
+ FROM (SELECT m.* FROM messages m JOIN members a ON m.room=a.room
+       WHERE a.uid=$1` + where + ` ORDER BY m.id ` + order + ` LIMIT 60) m
+ LEFT JOIN messages p ON p.id=m.reply AND p.room=m.room
+ ORDER BY m.id ` + order
+	return sql, args, nil
+}
+
+func history(w http.ResponseWriter, r *http.Request, uid int) {
+	sql, args, err := historyQuery(r.URL.Query(), uid)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	respond(w, query(r.Context(), sql, args...))
 }
 
 type outgoing struct {
@@ -242,7 +309,7 @@ func action(w http.ResponseWriter, r *http.Request, uid int) {
 		fail(w, 403, "不是会话成员")
 		return
 	}
-	event := M{"room": a.Room, "type": "update", "id": a.ID, "uid": uid}
+	event := M{"room": a.Room, "type": "update", "op": a.Op, "id": a.ID, "uid": uid}
 	if a.Op == "seen" || a.Op == "star" || a.Op == "react" || a.Op == "edit" || a.Op == "remove" {
 		var exists bool
 		must(db.QueryRow(c, "SELECT EXISTS(SELECT FROM messages WHERE room=$1 AND id=$2)", a.Room, a.ID).Scan(&exists))

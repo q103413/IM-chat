@@ -63,6 +63,10 @@ func assistant(w http.ResponseWriter, r *http.Request, uid int) {
 		respond(w, M{"ok": true})
 		return
 	}
+	if (a.Op == "summary" || a.Op == "reply") && len(audience(a.Room, uid)) == 0 {
+		fail(w, 403, "不是会话成员")
+		return
+	}
 	if modelURL() == "" {
 		fail(w, 503, "此节点未配置 AI 模型")
 		return
@@ -90,10 +94,6 @@ func assistant(w http.ResponseWriter, r *http.Request, uid int) {
 		}
 		must(rows.Err())
 	case "summary", "reply":
-		if len(audience(a.Room, uid)) == 0 {
-			fail(w, 403, "不是会话成员")
-			return
-		}
 		var text string
 		must(db.QueryRow(c, `SELECT coalesce(string_agg(line,E'\n' ORDER BY id DESC),'') FROM
    (SELECT m.id, CASE WHEN sender=$2 THEN '我' ELSE p.name END||'：'||left(body,160) line FROM messages m

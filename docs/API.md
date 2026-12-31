@@ -11,10 +11,22 @@
 | `GET /health` | 无需登录。返回 `ok`、`node`、`connections`。数据库或 Redis 访问失败返回 503 |
 | `POST /api/auth` | `op` 取 `register`、`login`、`demo`、`logout`。注册和登录使用 `handle`、`password`。注册另传 `name`、`avatar`，体验登录可传 `id`。登录成功返回 `id` 并设置 Cookie |
 | `GET /api/state?init=1` | 未登录时返回 `login:true` 和体验模式开关 `demo`。登录后返回 `me`、`users`、`rooms`、`online`，其中在线 ID 为字符串。普通 `/api/state` 未登录返回 401 |
-| `GET /api/messages` | `room` 限定会话，`before` 排除该 ID 及之后的消息，`q` 搜索正文，`mode=stars` 查收藏，`mode=files` 查附件。限当前成员可见的数据，按 ID 倒序返回最多 60 条 |
+| `GET /api/messages` | `room` 限定会话，`q` 搜索正文，`mode=stars` 查本人的收藏，`mode=files` 查附件。只返回本人所在会话的消息，每页最多 60 条。可用 `before`、`after` 或 `id` 指定位置 |
 | `GET /api/file/{id}` | 仅会话成员可获取仍然有效的附件，ID 为消息 ID。图片默认内联，添加 `?download=1` 强制下载 |
 
 账号可用 3–24 位字母、数字或下划线，密码为 8–72 字节，昵称 1–16 字，头像编号 0–8。正式账号与体验账号的目录分离。共享体验身份不适合私人聊天或视频。
+
+### 消息分页与定位
+
+默认从最新消息开始，按消息 ID 降序返回。全局搜索、收藏和附件可省略 `room` 或传 `room=0`。翻页时保留原来的搜索词和筛选条件，使用上一页最后一条消息的 ID。下面三个位置参数均为正整数，每次只能传一个，重复或冲突时返回 400。
+
+| 参数 | 结果 |
+| --- | --- |
+| `before=120` | ID 小于 120 的最近一页，按 ID 降序排列 |
+| `after=120` | ID 大于 120 的最近一页，按 ID 升序排列 |
+| `room=12&id=120` | 必须指定会话。返回只含该消息的数组，消息不存在或不可见时返回空数组 |
+
+定位原消息时，客户端并行读取 `before=目标ID+1` 和 `after=目标ID` 两页，将前一页反转后拼接。浏览历史不提交已读位置。
 
 ## 发送、编辑和会话操作
 
@@ -50,7 +62,7 @@
 登录后从同源打开 `/ws`，HTTPS 页面使用 WSS。首条 `ready` 事件包含 `uid`、`node`、`link`。其中 `link` 绑定当前连接，通话控制需要原值，重连后重新获取。不要写入日志、URL 或共享给其他浏览器。
 
 - 客户端可发送 `{"type":"typing","room":12}`。服务端校验会话成员并限制发送频率。
-- `new` 带 `room` 和 `message`。收到 `seen` 更新读游标，收到 `update`、`rooms`、`directory` 时重新获取对应数据。重连或收到 `resync` 后刷新会话和当前消息，按消息 ID 合并。
+- `new` 带 `room` 和 `message`。收到 `seen` 更新读游标。`update` 带 `room`、`id`、`uid` 和 `op`，可按消息 ID 读取最新状态并同步引用。`rooms` 和 `directory` 通知客户端刷新会话与联系人。重连或收到 `resync` 后刷新会话和当前消息。
 - 每条连接有 128 帧发送队列。队列满时服务端断开慢连接。客户端应重连并用历史接口恢复。在线事件使用 Redis Pub/Sub，不提供离线事件重放。
 
 ## 视频通话

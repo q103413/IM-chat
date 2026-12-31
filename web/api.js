@@ -1,8 +1,9 @@
 import { useRef, useState, useEffect, useCallback } from "react";
 
-export async function api(path, data) {
+export async function api(path, data, signal) {
   const file = data instanceof FormData;
   const res = await fetch("/api/" + path, {
+    signal,
     method: data ? "POST" : "GET",
     headers: data
       ? {
@@ -20,30 +21,68 @@ export async function api(path, data) {
   return content;
 }
 export const action = (op, opts) => api("action", { op, ...opts });
-export const historyOf = (params) =>
-  api("messages?" + new URLSearchParams(params));
+export const historyOf = (params, signal) =>
+  api("messages?" + new URLSearchParams(params), undefined, signal);
+export const pageSize = 60;
+
+// A message can be visible both as a bubble and as a quote in older pages.
+export function replaceMessage(list, message) {
+  let changed = false;
+  const result = list.map((m) => {
+    if (m.id === message.id) {
+      changed = true;
+      return message;
+    }
+    if (m.reply?.id !== message.id) return m;
+    const { id, sender, kind, body } = message;
+    const reply = {
+      id,
+      sender,
+      kind,
+      body: Array.from(body).slice(0, 100).join(""),
+    };
+    if (m.reply.body === reply.body && m.reply.kind === kind) return m;
+    changed = true;
+    return { ...m, reply };
+  });
+  return changed ? result : list;
+}
+
 function merge(list, add) {
+  if (!add.length) return list;
+  if (add.length === 1 && (!list.length || list.at(-1).id < add[0].id))
+    return [...list, add[0]];
   let m = new Map(list.map((x) => [x.id, x]));
   for (let it of add) m.set(it.id, { ...m.get(it.id), ...it });
   return [...m.values()].sort((a, b) => a.id - b.id);
 }
-export function useChat(alert) {
+export function useChat(alert, showOtherRooms) {
   const [data, setData] = useState(null),
     [current, setCurrent] = useState(0),
     [list, setList] = useState([]),
     [more, setMore] = useState(false),
+    [anchor, setAnchor] = useState(0),
+    [paging, setPaging] = useState(false),
+    [historyError, setHistoryError] = useState(""),
     [status, setStatus] = useState("正在连接"),
     [typing, setTyping] = useState(0);
   const socket = useRef(null),
     cur = useRef(0),
+    view = useRef(null),
+    crossRoom = useRef(showOtherRooms),
+    updates = useRef(new Map()),
     version = useRef(0),
     session = useRef(null),
     timer = useRef(),
     typeTimer = useRef(),
     init = useRef(false);
+  useEffect(() => {
+    crossRoom.current = showOtherRooms;
+  }, [showOtherRooms]);
   const refresh = useCallback(async () => {
     const v = ++version.current;
     const d = await api("state?init=1");
+    if (v !== version.current) return;
     if (d.login) {
       if (session.current) {
         location.reload();
@@ -56,7 +95,6 @@ export function useChat(alert) {
       setData(false);
       return;
     }
-    if (v !== version.current) return;
     if (session.current && d.me !== session.current) {
       location.reload();
       return;
@@ -69,44 +107,117 @@ export function useChat(alert) {
     }
     return d;
   }, []);
-  function choose(id) {
-    if (id === cur.current) return;
+  function choose(id, target = 0) {
+    view.current?.controller.abort();
+    const page = { room: id, target, controller: new AbortController() };
+    view.current = page;
     localStorage["room" + session.current] = id;
     cur.current = id;
     setCurrent(id);
+    setAnchor(target);
     setTyping(0);
     setList([]);
     setMore(false);
-    latest(id, true);
+    loadPage(page);
   }
-  async function latest(id, first = false) {
-    if (!id) return;
+  async function loadPage(page, direction = "", cursor, beforeInsert) {
+    if (!page || page.changes) return;
+    const { room, target, controller } = page;
+    const fetchPage = (params) =>
+      historyOf({ room, ...params }, controller.signal);
+    // Replay edits that complete while this page is still in flight.
+    page.changes = new Map();
+    const reconcile = (rows) => {
+      for (const message of page.changes.values())
+        rows = replaceMessage(rows, message);
+      return rows;
+    };
+    setPaging(true);
+    setHistoryError("");
     try {
-      const a = await historyOf({ room: id });
-      if (id !== cur.current) return;
+      // Keep history contiguous even when the target is years away from
+      // the live conversation. Never fetch the intervening pages to jump.
+      if (target && !direction) {
+        const [past, future] = await Promise.all([
+          fetchPage({ before: target + 1 }),
+          fetchPage({ after: target }),
+        ]);
+        if (page !== view.current) return;
+        if (past[0]?.id !== target) throw Error("找不到这条消息");
+        setList(reconcile([...past.reverse(), ...future]));
+        setMore(past.length === pageSize);
+        page.loaded = true;
+        return;
+      }
+      const rows = await fetchPage(direction ? { [direction]: cursor } : {});
+      if (page !== view.current) return;
+      const a = reconcile(rows);
+      if (direction === "before" && a.length) beforeInsert?.();
       setList((l) => {
-        if (a.length === 60 && l.length && l.at(-1).id < a.at(-1).id)
+        if (
+          !direction &&
+          a.length === pageSize &&
+          l.length &&
+          l.at(-1).id < a.at(-1).id
+        )
           return merge([], a);
         return merge(l, a);
       });
-      if (first || a.length === 60) setMore(a.length === 60);
+      if (direction === "before" || !page.loaded)
+        setMore(a.length === pageSize);
+      else if (!direction && a.length === pageSize && page.last < a.at(-1).id)
+        setMore(true);
+      if (!direction) {
+        page.loaded = true;
+        page.last = a[0]?.id || 0;
+      }
     } catch (e) {
-      alert(e.message);
+      if (page !== view.current) return;
+      if (!direction && !page.loaded) setHistoryError(e.message);
+      else alert(e.message);
+    } finally {
+      page.changes = null;
+      if (page === view.current) setPaging(false);
     }
   }
-  async function older() {
-    const id = cur.current;
-    if (!list.length || !more) return;
-    const a = await historyOf({ room: id, before: list[0].id });
-    if (id === cur.current) {
-      setList((l) => merge(l, a));
-      setMore(a.length === 60);
-    }
+  function latest(id) {
+    if (id && id === cur.current && !view.current.target)
+      loadPage(view.current);
+  }
+  function older(beforeInsert) {
+    if (list.length && more)
+      loadPage(view.current, "before", list[0].id, beforeInsert);
+  }
+  function newer() {
+    if (list.length && anchor) loadPage(view.current, "after", list.at(-1).id);
   }
   function receive(m) {
-    if (cur.current === m.room) setList((l) => merge(l, [m]));
+    if (cur.current === m.room && !view.current.target)
+      setList((l) => (l.some((item) => item.id === m.id) ? l : merge(l, [m])));
   }
-  function later() {
+  // A successful local action and its WebSocket echo can arrive in either
+  // order. Coalesce them, then refresh exactly the affected message.
+  function updated(room, id) {
+    const pending = updates.current;
+    clearTimeout(pending.get(id));
+    const task = setTimeout(async () => {
+      try {
+        const [m] = await historyOf({ room, id });
+        if (!m || pending.get(id) !== task) return;
+        if (cur.current === room) {
+          view.current.changes?.set(id, m);
+          setList((l) => replaceMessage(l, m));
+        }
+        window.dispatchEvent(new CustomEvent("lumen:message", { detail: m }));
+      } catch (e) {
+        if (pending.get(id) === task) alert(e.message);
+      } finally {
+        if (pending.get(id) === task) pending.delete(id);
+      }
+    }, 60);
+    pending.set(id, task);
+  }
+  function refreshSoon() {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => refresh().catch(() => {}), 180);
   }
@@ -131,12 +242,15 @@ export function useChat(alert) {
     if (!data?.me) return;
     let live = true,
       retry,
+      connected = false,
       attempt = 0;
-    const sync = () => {
+    const sync = (reconnect = false) => {
       refresh().catch((e) => {
         if (e.code === 401) location.reload();
       });
-      latest(cur.current);
+      if (reconnect) window.dispatchEvent(new Event("lumen:resync"));
+      if (reconnect && view.current?.target) loadPage(view.current);
+      else latest(cur.current);
     };
     function open() {
       if (!live) return;
@@ -165,7 +279,8 @@ export function useChat(alert) {
           s.link = ev.link;
           attempt = 0;
           setStatus("在线");
-          sync();
+          sync(connected);
+          connected = true;
           return;
         }
         if (ev.type === "call") {
@@ -173,7 +288,7 @@ export function useChat(alert) {
           return;
         }
         if (ev.type === "resync") {
-          sync();
+          sync(true);
           return;
         }
         if (ev.type === "typing") {
@@ -186,7 +301,14 @@ export function useChat(alert) {
         }
         if (ev.type === "new") {
           receive(ev.message);
-          if (ev.room === cur.current && ev.message.kind === "effect") {
+          window.dispatchEvent(
+            new CustomEvent("lumen:message", { detail: ev.message }),
+          );
+          if (
+            ev.room === cur.current &&
+            !view.current.target &&
+            ev.message.kind === "effect"
+          ) {
             window.dispatchEvent(
               new CustomEvent("lumen:effect", { detail: ev.message }),
             );
@@ -233,8 +355,12 @@ export function useChat(alert) {
           }));
           return;
         }
-        if (ev.type === "update" && cur.current === ev.room) latest(ev.room);
-        later();
+        if (ev.type === "update") {
+          if (cur.current === ev.room || crossRoom.current)
+            updated(ev.room, ev.id);
+          if (ev.op === "react" || ev.op === "star") return;
+        }
+        refreshSoon();
       };
     }
     open();
@@ -249,12 +375,16 @@ export function useChat(alert) {
       clearInterval(period);
       clearTimeout(retry);
       clearTimeout(timer.current);
+      clearTimeout(typeTimer.current);
+      for (const task of updates.current.values()) clearTimeout(task);
+      updates.current.clear();
+      view.current?.controller.abort();
       document.removeEventListener("visibilitychange", wake);
     };
   }, [data?.me]);
   const last = list.at(-1)?.id;
   useEffect(() => {
-    if (!last) return;
+    if (!last || anchor) return;
     const read = () => {
       if (!document.hidden && document.querySelector("article")?.offsetWidth)
         action("seen", { room: current, id: last }).catch(() => {});
@@ -265,17 +395,24 @@ export function useChat(alert) {
       clearTimeout(t);
       document.removeEventListener("visibilitychange", read);
     };
-  }, [last, current]);
+  }, [last, current, anchor]);
   return {
     data,
     current,
     list,
     more,
     older,
+    newer,
+    anchor,
+    paging,
+    historyError,
+    retryHistory: () => loadPage(view.current),
+    updated,
     choose,
     latest,
     receive,
     refresh,
+    refreshSoon,
     typing,
     status,
     link: () => socket.current?.link,

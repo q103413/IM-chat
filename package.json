@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite web",
     "test:ui": "node tests/browser.mjs",
+    "test:history": "node tests/history.mjs",
     "test:features": "node tests/features.mjs",
     "build": "vite build web --outDir ../build/site --emptyOutDir",
     "test": "node tests/smoke.mjs",
